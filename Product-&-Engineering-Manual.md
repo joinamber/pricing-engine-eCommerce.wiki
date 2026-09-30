@@ -1,4 +1,4 @@
-## 1. Purpose of this manual
+# 1. Purpose of this manual
 
 This manual is the shared product and engineering contract for the Competitive Pricing Engine. It defines **what the product is, how it is expected to behave, the system boundaries, the domain model, the major modules, the ownership model, and the decisions that must be resolved before production implementation**.
 
