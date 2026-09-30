@@ -2,6 +2,8 @@
 
 This manual is the shared product and engineering contract for the Competitive Pricing Engine. It defines **what the product is, how it is expected to behave, the system boundaries, the domain model, the major modules, the ownership model, and the decisions that must be resolved before production implementation**.
 
+This document intentionally sits above the Technical Design Specification (TDS). The TDS describes how these product and system contracts are implemented through APIs, events, schemas, state machines, infrastructure, persistence, security, deployment, and failure handling.
+
 The documentation hierarchy is:
 
 ```text
@@ -280,7 +282,13 @@ Landed Price
 ± other explicitly configured comparable components
 ```
 
-Final treatment of taxes and market-specific charges is a product-policy decision and remains open until defined by market.
+For MVP, landed price uses the **unconditional customer-payable pre-tax price** in the target market:
+
+```text
+LandedPrice = ItemPrice + MandatoryShipping - UnconditionalPromotion
+```
+
+Taxes are excluded from cross-competitor comparison unless they are unavoidable, seller-specific charges embedded in the displayed offer and can be normalized consistently. Member-only, loyalty-only, payment-method-specific, personalized, checkout-code, subscription, or otherwise conditional discounts are retained as offer metadata but are not eligible to establish the automatic market-lowest price. Quantity/pack size must be equivalent or normalized before comparison.
 
 ## 6.9 Market price
 
@@ -303,7 +311,7 @@ MATCH:       MarketPrice
 UNDERCUT:    MarketPrice - configured_delta
 ```
 
-The default strategy remains a product decision.
+For MVP, the default strategy is **MATCH**: `CompetitiveTargetPrice = MarketPrice`. Automatic undercutting is disabled. A future undercut strategy requires a separately approved pricing policy and experiment.
 
 ## 6.11 Allowed price
 
@@ -1109,17 +1117,23 @@ The source materials contain inconsistent latency and availability targets. Unti
 
 ## NFR-001 — Freshness
 
-**Proposed MVP baseline:** full priority-SKU collection at least hourly, with optional faster cadence for high-volatility SKUs.
+**Approved MVP policy:**
+
+- Tier A / high-volatility or highest-value SKUs: target collection every **15 minutes** where source limits permit.
+- Tier B / remaining priority SKUs: target collection every **60 minutes**.
+- An observation is eligible for automatic repricing only while its age is no greater than **2× its configured collection cadence**, capped at **120 minutes**.
+- Observations beyond the eligibility TTL remain historical evidence but are excluded from automatic market-price calculation.
+- If no fresh comparable offer remains, the engine makes **no automatic competitive price change** and raises a freshness/coverage signal.
 
 ## NFR-002 — Decision latency
 
-**Proposed MVP baseline:** P95 usable-observation-to-publish latency ≤ 30 minutes for automatically publishable decisions.
+**Approved MVP SLO:** P95 usable-observation-to-verified-publication latency ≤ **15 minutes** for automatically publishable decisions, and P99 ≤ **30 minutes**.
 
 This excludes time spent waiting for required human approval.
 
 ## NFR-003 — Availability
 
-**Proposed production target:** 99.9% availability for the core pricing decision and publication control path.
+**Approved production SLO:** **99.9% monthly availability** for the core pricing decision, governance, publication, and verification control path. Source-specific competitor collection availability is measured separately because external sources are not controlled by CPE.
 
 ## NFR-004 — Scalability
 
@@ -1350,26 +1364,73 @@ The following must be resolved explicitly rather than inferred by engineering.
 |---|---|---|---|
 | PD-001 | Exact priority-SKU selection logic | Product | OPEN |
 | PD-002 | Approved competitor set by market | Product | OPEN |
-| PD-003 | Match lowest price vs undercut | Product | OPEN |
-| PD-004 | Undercut delta if enabled | Product | OPEN |
-| PD-005 | Minimum margin policy by category | Product/Finance | OPEN |
+| PD-003 | Match lowest price vs undercut | Product | **CLOSED — MATCH for MVP** |
+| PD-004 | Undercut delta if enabled | Product | **CLOSED — disabled; delta = 0 for MVP** |
+| PD-005 | Minimum margin policy by category | Product/Finance | **CLOSED FOR MVP — floor = max(COGS + variable fulfillment/payment cost, configured category contribution-margin floor); default contribution-margin floor 10% pending category override** |
 | PD-006 | MAP/contractual rule source of truth | Product/Legal | OPEN |
-| PD-007 | Tax treatment in landed-price comparison | Product/Finance | OPEN |
-| PD-008 | Shipping treatment | Product | OPEN |
-| PD-009 | Member/coupon promotion eligibility | Product | OPEN |
+| PD-007 | Tax treatment in landed-price comparison | Product/Finance | **CLOSED FOR MVP — exclude tax unless unavoidable seller-specific charge can be normalized consistently** |
+| PD-008 | Shipping treatment | Product | **CLOSED — include mandatory shipping** |
+| PD-009 | Member/coupon promotion eligibility | Product | **CLOSED — unconditional public promotions only for automatic market-lowest calculation** |
 | PD-010 | Product-condition comparability | Product | OPEN |
 | PD-011 | Marketplace seller eligibility | Product | OPEN |
-| PD-012 | Observation freshness threshold | Product + Engineering | OPEN |
-| PD-013 | Mapping auto-accept policy | Product + Engineering | OPEN |
-| PD-014 | Maximum automatic price change | Product + Finance | OPEN |
-| PD-015 | Mandatory human-approval rules | Product | OPEN |
-| PD-016 | Production latency SLO | Product + Engineering | OPEN |
-| PD-017 | Production availability SLO | Engineering + Product | OPEN |
+| PD-012 | Observation freshness threshold | Product + Engineering | **CLOSED — 15m Tier A / 60m Tier B cadence; auto-decision TTL 2× cadence capped at 120m** |
+| PD-013 | Mapping auto-accept policy | Product + Engineering | **CLOSED — deterministic exact identifiers may auto-accept; probabilistic mappings auto-accept only after calibrated threshold demonstrates ≥99.5% precision on representative eval set; otherwise review** |
+| PD-014 | Maximum automatic price change | Product + Finance | **CLOSED FOR MVP — auto-publish only when absolute change ≤10% and decrease ≤5%; larger changes require review** |
+| PD-015 | Mandatory human-approval rules | Product | **CLOSED FOR MVP — review low-confidence mappings, conditional/ambiguous promotions, stale/conflicting evidence, >10% increases, >5% decreases, floor-bound decisions, new mapping first-use, and designated protected SKUs** |
+| PD-016 | Production latency SLO | Product + Engineering | **CLOSED — P95 ≤15m, P99 ≤30m from usable observation to verified publication, excluding human wait** |
+| PD-017 | Production availability SLO | Engineering + Product | **CLOSED — 99.9% monthly for core decision/publish path** |
 | PD-018 | Rollback authority | Product + Operations | OPEN |
 | PD-019 | Business experiment design | Product/Data | OPEN |
 | PD-020 | Legal/compliance source policy by market | Legal + Product | OPEN |
 
 ---
+
+# 28A. Closed MVP pricing-policy decisions
+
+The following decisions are now the default MVP contract. They are product/engineering policy choices introduced to close previously unresolved parameters; they are not claimed as empirical findings from the source research.
+
+## PD-003/004 — Competitive strategy
+
+**Decision:** Match the lowest eligible comparable landed price. Do not automatically undercut in MVP. `undercut_delta = 0`.
+
+**Rationale:** Matching satisfies the stated competitive-price objective while avoiding unnecessary margin erosion and feedback-driven price wars. Undercutting remains a future controlled experiment.
+
+## PD-005 — Margin policy
+
+**Decision:** A proposed price must satisfy both an absolute cost floor and a configurable contribution-margin floor.
+
+```text
+variable_cost = COGS + variable_fulfillment_cost + variable_payment_cost
+absolute_floor = variable_cost
+margin_floor_price = variable_cost / (1 - required_contribution_margin_pct)
+allowed_floor = max(absolute_floor, margin_floor_price, MAP, regulatory_floor)
+```
+
+The MVP default `required_contribution_margin_pct` is **10%**, configurable by category/SKU. Finance may override the percentage without changing the calculation contract. If required cost inputs are missing or stale, automatic publication is blocked.
+
+## PD-007/008/009 — Landed-price definition
+
+**Decision:** Automatic competitor comparison uses unconditional customer-payable pre-tax landed price: item price + mandatory shipping − unconditional public promotion. Conditional discounts are recorded but excluded from automatic market-lowest calculation.
+
+## PD-012 — Freshness
+
+**Decision:** Tier A collection target 15 minutes; Tier B 60 minutes. Auto-repricing eligibility expires at 2× configured cadence, capped at 120 minutes. No fresh comparable offers means no automatic competitive reprice.
+
+## PD-013 — Mapping auto-accept
+
+**Decision:** Exact trusted identifiers (GTIN/UPC/EAN or approved manufacturer+MPN) can auto-accept after deterministic validation. Probabilistic mappings can auto-accept only when the deployed mapper's calibrated threshold demonstrates **≥99.5% precision** on a representative, human-labeled evaluation set with no material category/source regression. Otherwise route to review. A raw model score is not itself the threshold.
+
+## PD-014 — Maximum automatic price movement
+
+**Decision:** For MVP, an otherwise valid decision may auto-publish only when the change from current price is within both policy bounds: **decrease ≤5%** and **absolute change ≤10%**. Any decrease >5% or increase >10% requires human approval. Hard floors still apply regardless of movement size.
+
+## PD-015 — Mandatory approval
+
+Human approval is required for: probabilistic mapping below the calibrated auto-accept threshold; ambiguous/conditional promotions that would affect the market price; conflicting source evidence; price decreases >5%; increases >10%; decisions landing exactly on a MAP/margin/regulatory floor; first production use of a new probabilistic SKU mapping; designated protected/high-impact SKUs; or any guardrail explicitly configured as REVIEW. Hard violations are BLOCKED rather than reviewable.
+
+## PD-016/017 — SLOs
+
+**Decision:** Core path monthly availability target 99.9%. For auto-publishable decisions, usable-observation → verified-publication latency is P95 ≤15 minutes and P99 ≤30 minutes. Human approval time is measured separately. Collection freshness is governed by PD-012 and is not conflated with processing latency.
 
 # 29. Decisions already supported by the project definition
 
